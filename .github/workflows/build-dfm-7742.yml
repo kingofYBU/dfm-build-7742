@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           cp kernel.config /kernel/.config
           sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/# CONFIG_LOCALVERSION_AUTO is not set/' /kernel/.config
-          sed -i 's/^CONFIG_MODULE_SIG_PROTECT=.*/# CONFIG_MODULE_SIG_PROTECT is not set/' /kernel/.config
+          touch /kernel/protected_module_names_list
           grep -E '^CONFIG_LOCALVERSION|MODVERSIONS|CFI_CLANG' /kernel/.config
 
       - name: Prepare kernel tree
@@ -112,6 +112,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
