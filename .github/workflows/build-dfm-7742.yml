@@ -88,7 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           # 只要有一行合法符号，modpost 就不会生成空的 __version_ext_names（那会导致 = ; 语法错误）
-          printf '0x00000000\t__dfm_placeholder\tvmlinux\tEXPORT_SYMBOL\n' > /kernel/Module.symvers
+          printf '0x00000000\t__dfm_placeholder\tvmlinux\tEXPORT_SYMBOL\t\n' > /kernel/Module.symvers
+          od -c /kernel/Module.symvers | head -3
           cat /kernel/Module.symvers
 
       - name: Patch namespace import (avoid modpost generated empty stmt)
@@ -132,6 +133,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
