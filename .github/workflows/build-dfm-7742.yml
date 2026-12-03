@@ -60,6 +60,21 @@ jobs:
           make -C /kernel ARCH=arm64 LLVM=1 olddefconfig
           make -C /kernel ARCH=arm64 LLVM=1 modules_prepare -j"$(nproc)"
 
+      - name: Generate SELinux headers (flask.h / av_permissions.h)
+        run: |
+          set -euo pipefail
+          make -C /kernel ARCH=arm64 LLVM=1 security/selinux/ -j"$(nproc)" || true
+          if [ ! -f /kernel/security/selinux/flask.h ]; then
+            echo "trying genheaders fallback"
+            make -C /kernel ARCH=arm64 LLVM=1 scripts/selinux/genheaders -j"$(nproc)" || true
+            if [ -x /kernel/scripts/selinux/genheaders/genheaders ]; then
+              /kernel/scripts/selinux/genheaders/genheaders \
+                /kernel/security/selinux/include/classmap.h > /kernel/security/selinux/flask.h || true
+            fi
+          fi
+          ls -l /kernel/security/selinux/flask.h /kernel/security/selinux/av_permissions.h 2>/dev/null || true
+          test -f /kernel/security/selinux/flask.h
+
       - name: Force UTS_RELEASE / vermagic
         run: |
           set -euo pipefail
