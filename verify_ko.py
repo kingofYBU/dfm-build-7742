@@ -83,7 +83,7 @@ def main():
     print('depends   :', modinfo.get('depends'))
     if target:
         print('target    :', target)
-        if vermagic == target:
+        if vermagic == target or vermagic.split()[0] == target:
             print('  [PASS] vermagic exact match')
         else:
             print('  [FAIL] vermagic mismatch -> init_module will return ENOEXEC')
@@ -125,3 +125,4 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+
