@@ -1,0 +1,205 @@
+name: Build and release kernel modules
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build dfm.ko for ${{ matrix.kmi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kmi:
+          - android12-5.10
+          - android13-5.15
+          - android14-6.1
+          - android15-6.6
+          - android16-6.12
+          - android17-6.18
+    container:
+      image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-20260828
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    env:
+      KMI: ${{ matrix.kmi }}
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build kernel module
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" KDIR="${KERNEL_SRC:?KERNEL_SRC is not set}"
+          test -s dfm.ko
+
+      - name: Verify required hook implementations
+        run: |
+          set -euo pipefail
+          # The public entry points also exist in unsupported builds. Require
+          # the native handler from the actual Tasks RCU/SRCU implementation.
+          if ! llvm-nm --defined-only dfm.ko | awk '$NF ~ /^cpu_clock_native([.]|$)/ { found = 1 } END { exit !found }'; then
+            echo "CPU-clock implementation missing for $KMI; check Tasks RCU/SRCU configuration" >&2
+            exit 1
+          fi
+          for handler in sf_avc_enter sf_avc_return sf_display_enter sf_display_return; do
+            if ! llvm-nm --defined-only dfm.ko | awk -v handler="$handler" '$NF ~ ("^" handler "([.]|$)") { found = 1 } END { exit !found }'; then
+              echo "SurfaceFlinger AVC handler $handler missing for $KMI; check SELinux/kretprobe configuration" >&2
+              exit 1
+            fi
+          done
+
+      - name: Prepare kernel artifact
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          output="dfm-${KMI}.ko"
+          cp dfm.ko "out/$output"
+          llvm-strip --strip-debug "out/$output"
+          test -s "out/$output"
+          cd out
+          sha256sum "$output" > "$output.sha256"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfm-kernel-${{ matrix.kmi }}
+          path: |
+            out/dfm-${{ matrix.kmi }}.ko
+            out/dfm-${{ matrix.kmi }}.ko.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  package:
+    name: Package and publish kernel modules
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download kernel modules
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dfm-kernel-*
+          merge-multiple: true
+          path: out/modules
+
+      - name: Verify kernel module checksums
+        run: |
+          set -euo pipefail
+          cd out/modules
+          for kmi in android12-5.10 android13-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18; do
+            sha256sum --check "dfm-$kmi.ko.sha256"
+          done
+
+      - name: Compress kernel release assets
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          for module in sorted(Path("out/modules").glob("*.ko")):
+              archive = Path("out") / f"{module.name}.zip"
+              with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9) as output:
+                  output.write(module, arcname=module.name)
+              print(f"{archive.name}: {module.stat().st_size} -> {archive.stat().st_size} bytes")
+          PY
+          cd out
+          for archive in *.ko.zip; do
+            sha256sum "$archive" > "$archive.sha256"
+          done
+
+      - name: Upload pull request kernel archives
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfm-kernel-modules
+          path: |
+            out/*.ko.zip
+            out/*.ko.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create draft release
+        if: github.event_name != 'pull_request'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_name="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          # Include the run and attempt so same-day builds and retries cannot collide.
+          release_tag="$(date -u -d "$release_name" '+%Y-%m-%d-%H%M%S')-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          release_id="$(
+            gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$release_tag" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="$release_name" \
+              -f body="Built from ${GITHUB_SHA}. Workflow: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}." \
+              -F draft=true \
+              --jq '.id'
+          )"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload, verify and publish release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          files=(
+            out/*.ko.zip
+            out/*.ko.zip.sha256
+          )
+          gh release upload "$RELEASE_TAG" "${files[@]}"
+
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --paginate --jq '.[] | [.name, .size] | @tsv')"
+          for file in "${files[@]}"; do
+            name="$(basename "$file")"
+            expected_size="$(stat -c %s "$file")"
+            actual_size="$(printf '%s\n' "$assets" | awk -v name="$name" '$1 == name {print $2}')"
+            if [ "$expected_size" -le 0 ] || [ "$actual_size" != "$expected_size" ]; then
+              echo "Release asset missing or size mismatch: $name" >&2
+              exit 1
+            fi
+          done
+
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest=true >/dev/null
+
+      - name: Delete incomplete release
+        if: ${{ (failure() || cancelled()) && steps.release.outputs.release_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          # A failed response after publishing must not delete a complete release.
+          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.draft')"
+          if [ "$draft" = true ]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" || true
+          fi
