@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       kernel_url:
-        description: '内核源码 tar 直链（默认 kernel.org 6.12.58）'
+        description: '内核源码 tar 直链（默认 AOSP GKI android16-6.12）'
         required: false
-        default: 'https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.58.tar.xz'
+        default: 'https://github.com/aosp-mirror/kernel_common/archive/refs/heads/android16-6.12.tar.gz'
       vermagic:
         description: '目标 vermagic'
         required: false
@@ -115,5 +115,6 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
