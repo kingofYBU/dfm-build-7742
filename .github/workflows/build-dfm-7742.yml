@@ -1,0 +1,99 @@
+name: build-dfm-7742
+
+# 云端编译 dfm.ko，目标 vermagic:
+#   6.12.58-android16-6-gdd6fd5c98918-abogki543627742-4k
+#
+# 默认直接拉 kernel.org 的 6.12.58 源码（同 sublevel，结构一致），
+# 不需要你上传任何大文件。若你要用 vivo 官方源码，把 kernel_url 换成它的直链即可。
+#
+# 用法：Actions -> build-dfm-7742 -> Run workflow -> Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_url:
+        description: '内核源码 tar 直链（默认 kernel.org 6.12.58）'
+        required: false
+        default: 'https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.58.tar.xz'
+      vermagic:
+        description: '目标 vermagic'
+        required: false
+        default: '6.12.58-android16-6-gdd6fd5c98918-abogki543627742-4k'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container:
+      image: ghcr.io/ylarod/ddk:android16-6.12-20260828
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download kernel source
+        run: |
+          set -euo pipefail
+          URL="${{ inputs.kernel_url }}"
+          echo "url=$URL"
+          curl -L --retry 3 --max-time 1800 "$URL" -o /tmp/kernel.tar
+          ls -lh /tmp/kernel.tar
+          mkdir -p /kernel
+          case "$URL" in
+            *.tar.xz|*.txz) tar -xJf /tmp/kernel.tar -C /kernel --strip-components=1 ;;
+            *.tar.gz|*.tgz) tar -xzf /tmp/kernel.tar -C /kernel --strip-components=1 ;;
+            *) tar -xf /tmp/kernel.tar -C /kernel --strip-components=1 ;;
+          esac
+          test -f /kernel/Makefile
+          head -5 /kernel/Makefile
+
+      - name: Apply device config
+        run: |
+          set -euo pipefail
+          cp kernel.config /kernel/.config
+          sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/# CONFIG_LOCALVERSION_AUTO is not set/' /kernel/.config
+          sed -i 's/^CONFIG_MODULE_SIG_PROTECT=.*/# CONFIG_MODULE_SIG_PROTECT is not set/' /kernel/.config
+          grep -E '^CONFIG_LOCALVERSION|MODVERSIONS|CFI_CLANG' /kernel/.config
+
+      - name: Prepare kernel tree
+        run: |
+          set -euo pipefail
+          make -C /kernel ARCH=arm64 LLVM=1 olddefconfig
+          make -C /kernel ARCH=arm64 LLVM=1 modules_prepare -j"$(nproc)"
+
+      - name: Force UTS_RELEASE / vermagic
+        run: |
+          set -euo pipefail
+          V="${{ inputs.vermagic }}"
+          mkdir -p /kernel/include/config /kernel/include/generated
+          printf '%s\n' "$V" > /kernel/include/config/kernel.release
+          printf '#define UTS_RELEASE "%s"\n' "$V" > /kernel/include/generated/utsrelease.h
+          cat /kernel/include/config/kernel.release
+
+      - name: Install device Module.symvers
+        run: |
+          set -euo pipefail
+          cp Module.symvers /kernel/Module.symvers
+          wc -l /kernel/Module.symvers
+
+      - name: Build dfm.ko
+        run: |
+          set -euo pipefail
+          make -C enkernel-main KDIR=/kernel LLVM=1 -j"$(nproc)" || {
+            echo "=== build failed, dump last log ==="
+            make -C enkernel-main KDIR=/kernel LLVM=1 V=1 2>&1 | tail -80
+            exit 1
+          }
+          ls -l enkernel-main/dfm.ko
+
+      - name: Verify vermagic
+        run: |
+          set -euo pipefail
+          python3 verify_ko.py enkernel-main/dfm.ko --vermagic "${{ inputs.vermagic }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dfm-7742
+          path: |
+            enkernel-main/dfm.ko
+            enkernel-main/Module.symvers
+          if-no-files-found: error
