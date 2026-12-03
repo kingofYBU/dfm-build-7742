@@ -94,8 +94,10 @@ jobs:
         run: |
           set -euo pipefail
           make -C enkernel-main KDIR=/kernel LLVM=1 KBUILD_MODPOST_WARN=1 -j"$(nproc)" || {
-            echo "=== build failed, dump last log ==="
-            make -C enkernel-main KDIR=/kernel LLVM=1 V=1 2>&1 | tail -80
+            echo "=== build failed, dump mod.c ==="
+            sed -n '1,60p' enkernel-main/dfm.mod.c 2>/dev/null || true
+            echo "=== retry verbose tail ==="
+            make -C enkernel-main KDIR=/kernel LLVM=1 V=1 2>&1 | tail -40
             exit 1
           }
           ls -l enkernel-main/dfm.ko
@@ -112,6 +114,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
