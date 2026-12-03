@@ -86,10 +86,7 @@ jobs:
 
       - name: Note on Module.symvers
         run: |
-          set -euo pipefail
-          # 故意不注入设备 CRC 表：模块 __versions 留空，内核 check_version() 会跳过校验
-          # （和上游 dfm-android16-6.12.ko 的做法一致）
-          echo "kernel symvers lines: $(wc -l < /kernel/Module.symvers || echo 0)"
+          echo "skip device symvers: empty __versions lets kernel skip CRC check"
 
       - name: Build dfm.ko
         env:
@@ -115,6 +112,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
