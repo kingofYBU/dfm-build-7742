@@ -84,12 +84,12 @@ jobs:
           printf '#define UTS_RELEASE "%s"\n' "$V" > /kernel/include/generated/utsrelease.h
           cat /kernel/include/config/kernel.release
 
-      - name: Install device Module.symvers
+      - name: Install placeholder Module.symvers
         run: |
           set -euo pipefail
-          cp Module.symvers /kernel/Module.symvers
-          head -2 /kernel/Module.symvers
-          wc -l /kernel/Module.symvers
+          # 只要有一行合法符号，modpost 就不会生成空的 __version_ext_names（那会导致 = ; 语法错误）
+          printf '0x00000000\t__dfm_placeholder\tvmlinux\tEXPORT_SYMBOL\n' > /kernel/Module.symvers
+          cat /kernel/Module.symvers
 
       - name: Patch namespace import (avoid modpost generated empty stmt)
         run: |
@@ -132,6 +132,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
