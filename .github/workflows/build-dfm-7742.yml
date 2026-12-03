@@ -84,29 +84,12 @@ jobs:
           printf '#define UTS_RELEASE "%s"\n' "$V" > /kernel/include/generated/utsrelease.h
           cat /kernel/include/config/kernel.release
 
-      - name: Install placeholder Module.symvers
+      - name: Install device Module.symvers (5 columns)
         run: |
           set -euo pipefail
-          # 只要有一行合法符号，modpost 就不会生成空的 __version_ext_names（那会导致 = ; 语法错误）
-          printf '0x00000000\t__dfm_placeholder\tvmlinux\tEXPORT_SYMBOL\t\n' > /kernel/Module.symvers
-          od -c /kernel/Module.symvers | head -3
-          cat /kernel/Module.symvers
-
-      - name: Patch namespace import (avoid modpost generated empty stmt)
-        run: |
-          set -euo pipefail
-          sed -i 's|^MODULE_IMPORT_NS|// MODULE_IMPORT_NS|' enkernel-main/file_io.c || true
-          grep -n 'MODULE_IMPORT_NS' enkernel-main/file_io.c || true
-
-      - name: Probe mod.c
-        run: |
-          set +e
-          make -C enkernel-main KDIR=/kernel LLVM=1 KBUILD_MODPOST_WARN=1 -j"$(nproc)" >/dev/null 2>&1
-          echo "=== dfm.mod.c lines 18-34 ==="
-          sed -n '18,34p' enkernel-main/dfm.mod.c 2>/dev/null || echo "no mod.c"
-          echo "=== modinfo of file_io.o ==="
-          strings enkernel-main/file_io.o 2>/dev/null | grep -i import_ns || echo none
-
+          awk '{print $0 "\t"}' Module.symvers > /kernel/Module.symvers
+          head -2 /kernel/Module.symvers | cat -A
+          wc -l /kernel/Module.symvers
       - name: Build dfm.ko
         env:
           KBUILD_MODPOST_WARN: "1"
@@ -133,6 +116,7 @@ jobs:
             enkernel-main/dfm.ko
             enkernel-main/Module.symvers
           if-no-files-found: error
+
 
 
 
